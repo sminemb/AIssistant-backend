@@ -1,0 +1,56 @@
+name: Keep Render awake
+
+# Pings the Render backend every 10 minutes so the free instance does not
+# spin down after 15 minutes of inactivity.
+#
+# Setup (once): Settings -> Secrets and variables -> Actions -> Variables
+#   RENDER_HEALTH_URL = https://<your-app>.onrender.com
+# (a trailing /health is added automatically if you omit it)
+#
+# Note: GitHub scheduled workflows are best-effort and can be delayed
+# during peak load, so an occasional spin-down is still possible.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Render health endpoint
+        env:
+          HEALTH_URL: ${{ vars.RENDER_HEALTH_URL }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::warning::RENDER_HEALTH_URL repository variable is not set. Add it under Settings -> Secrets and variables -> Actions -> Variables."
+            exit 0
+          fi
+
+          case "$HEALTH_URL" in
+            */health) url="$HEALTH_URL" ;;
+            */) url="${HEALTH_URL}health" ;;
+            *) url="${HEALTH_URL}/health" ;;
+          esac
+
+          echo "Pinging $url"
+          for attempt in 1 2 3; do
+            if body=$(curl -fsS --max-time 90 "$url"); then
+              echo "attempt $attempt: OK -> $body"
+              exit 0
+            fi
+            echo "attempt $attempt: failed (service may be waking)"
+            sleep 20
+          done
+
+          echo "::warning::Health endpoint did not respond after 3 attempts. The service may still be waking up."
+          exit 0
